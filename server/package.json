@@ -1,0 +1,30 @@
+{
+  "name": "@vinxa/server",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "dev": "tsx watch src/index.ts",
+    "test": "tsc --noEmit && tsx --test src/**/*.test.ts",
+    "seed": "tsx src/db/seed.ts",
+    "llm:check": "tsx src/llm-check.ts",
+    "llm:probe": "tsx src/llm-probe.ts"
+  },
+  "dependencies": {
+    "@vinxa/shared": "*",
+    "better-sqlite3": "^11.8.1",
+    "dotenv": "^16.4.7",
+    "ulid": "^2.3.0",
+    "ws": "^8.18.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/node": "^22.13.4",
+    "@types/ws": "^8.5.14",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3"
+  }
+}

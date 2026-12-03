@@ -1,0 +1,15 @@
+.git
+.env
+.env.*
+!.env.example
+node_modules
+**/node_modules
+data
+**/data
+*.db
+*.db-wal
+*.db-shm
+.next
+**/.next
+dist
+**/dist

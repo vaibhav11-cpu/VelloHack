@@ -1,0 +1,21 @@
+{
+  "name": "vinxa-live",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "dev": "concurrently -n \"server,web\" -c \"blue,green\" \"npm run dev --workspace=server\" \"npm run dev --workspace=web\"",
+    "build": "npm run build --workspace=@vinxa/shared && npm run build --workspace=server && npm run build --workspace=web",
+    "test": "npm run test --workspace=server",
+    "seed": "npm run seed --workspace=server",
+    "llm:probe": "npm run llm:probe --workspace=server"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.7.3"
+  }
+}
