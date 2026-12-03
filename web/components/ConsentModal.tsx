@@ -1,7 +1,7 @@
 'use client';
 
-import React from 'react';
-import { ShieldCheck, Mic, Volume2, Headphones, AlertTriangle } from 'lucide-react';
+import React, { useEffect } from 'react';
+import { Mic, Volume2, Headphones } from 'lucide-react';
 
 interface ConsentModalProps {
   isOpen: boolean;
@@ -10,88 +10,92 @@ interface ConsentModalProps {
 }
 
 export function ConsentModal({ isOpen, onAccept, onCancel }: ConsentModalProps) {
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCancel();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onCancel]);
+
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm animate-fade-in">
-      <div 
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-ink/40">
+      <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="consent-title"
-        className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-2xl relative"
+        className="w-full max-w-md bg-elevated border border-line rounded-[6px] p-5 sm:p-6 shadow-dialog space-y-5"
       >
-        <div className="flex items-center gap-3 mb-4">
-          <div className="w-10 h-10 rounded-xl bg-indigo-100 dark:bg-indigo-950/70 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
-            <ShieldCheck className="w-6 h-6" />
-          </div>
-          <div>
-            <h2 id="consent-title" className="text-xl font-bold tracking-tight">
-              Meeting Recording Consent
-            </h2>
-            <p className="text-xs text-slate-500">
-              Required before any audio capture can begin
-            </p>
-          </div>
+        <div className="space-y-1">
+          <h2 id="consent-title" className="font-serif text-xl font-medium text-ink">
+            Recording consent
+          </h2>
+          <p className="text-xs text-muted">
+            Confirm before audio capture begins.
+          </p>
         </div>
 
-        <div className="space-y-4 text-sm text-slate-600 dark:text-slate-300">
-          <p>
-            Vinxa Live captures audio to generate real-time transcripts, summaries, and action items.
-            Please ensure all meeting participants are notified and consent to being recorded.
+        <div className="space-y-4 text-sm text-ink leading-relaxed">
+          <p className="text-muted">
+            Make sure everyone in the call knows the meeting is being recorded and agrees to it.
           </p>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-            <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 flex items-start gap-2.5">
-              <Mic className="w-5 h-5 text-indigo-600 shrink-0 mt-0.5" />
-              <div>
-                <span className="font-semibold block text-slate-900 dark:text-slate-100 text-xs">
-                  Microphone Audio
+          <div className="border border-line rounded-[6px] divide-y divide-line bg-surface">
+            <div className="p-3 flex items-start gap-3">
+              <Mic className="w-4 h-4 text-accent shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="min-w-0">
+                <span className="block text-xs font-medium text-ink">
+                  What is recorded
                 </span>
-                <span className="text-xs text-slate-500">
-                  Transcribed and labeled as &quot;You&quot;.
+                <span className="block text-xs text-muted mt-0.5">
+                  Your microphone (labeled &ldquo;You&rdquo;) and, if enabled, browser tab audio (labeled by speaker).
+                </span>
+              </div>
+            </div>
+
+            <div className="p-3 flex items-start gap-3">
+              <Volume2 className="w-4 h-4 text-accent shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="min-w-0">
+                <span className="block text-xs font-medium text-ink">
+                  Where it is sent
+                </span>
+                <span className="block text-xs text-muted mt-0.5">
+                  Audio is streamed to Deepgram for live transcription, and the transcript is sent to Gemini to generate notes.
                 </span>
               </div>
             </div>
 
-            <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 flex items-start gap-2.5">
-              <Volume2 className="w-5 h-5 text-indigo-600 shrink-0 mt-0.5" />
-              <div>
-                <span className="font-semibold block text-slate-900 dark:text-slate-100 text-xs">
-                  Tab Audio (Remote)
+            <div className="p-3 flex items-start gap-3">
+              <Headphones className="w-4 h-4 text-muted shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="min-w-0">
+                <span className="block text-xs font-medium text-ink">
+                  Storage &amp; audio tip
                 </span>
-                <span className="text-xs text-slate-500">
-                  Diarized as &quot;Speaker 1, 2, ...&quot;.
+                <span className="block text-xs text-muted mt-0.5">
+                  Notes are saved in your local SQLite database and can be permanently deleted anytime. Use headphones when capturing tab audio.
                 </span>
               </div>
             </div>
-          </div>
-
-          <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 flex items-start gap-2.5">
-            <Headphones className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-            <div className="text-xs text-amber-800 dark:text-amber-200">
-              <strong className="font-semibold">Best Quality Tip:</strong> Wear headphones to prevent audio feedback between your speakers and microphone.
-            </div>
-          </div>
-
-          <div className="text-xs text-slate-500 border-t border-slate-200 dark:border-slate-800 pt-3">
-            🔒 <strong>Privacy Guarantee:</strong> Notes are saved locally to your database. You can permanently hard-delete any meeting and its transcript at any time.
           </div>
         </div>
 
-        <div className="mt-6 flex flex-col-reverse sm:flex-row items-center justify-end gap-3">
+        <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-1">
           <button
             type="button"
             onClick={onCancel}
-            className="w-full sm:w-auto px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors"
+            className="px-3.5 py-2 text-sm text-muted hover:text-ink hover:bg-surface rounded-[6px] transition-colors duration-fast"
           >
             Cancel
           </button>
           <button
             type="button"
             onClick={onAccept}
-            className="w-full sm:w-auto px-5 py-2.5 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 rounded-lg shadow-sm transition-all focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+            className="px-4 py-2 text-sm font-medium bg-accent hover:bg-accent-hover text-accent-fg rounded-[6px] transition-colors duration-fast"
           >
-            I Agree & Allow Capture
+            Allow and start
           </button>
         </div>
       </div>
