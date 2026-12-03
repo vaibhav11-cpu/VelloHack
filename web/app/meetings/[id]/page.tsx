@@ -1,28 +1,58 @@
 'use client';
 
-import React, { useState, useEffect, use } from 'react';
+import React, { useState, useEffect, use, useMemo } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { 
-  Calendar, 
-  Clock, 
-  Share2, 
-  Download, 
-  Printer, 
-  Trash2, 
-  CheckCircle, 
-  ListChecks, 
-  Mic, 
-  Volume2, 
-  Sparkles,
-  Link as LinkIcon,
+import {
+  Share2,
+  Download,
+  Printer,
+  Trash2,
   X,
-  AlertTriangle,
-  ArrowLeft
+  AlertCircle,
+  ArrowLeft,
+  RefreshCw,
 } from 'lucide-react';
 import { API_BASE, fetchWithAuth } from '@/lib/api';
 import { formatMeetingMarkdown, groupSegmentsIntoTurns } from '@vinxa/shared';
-import type { Meeting, TranscriptSegment, Highlight, ActionItem } from '@vinxa/shared';
+import type { Meeting, TranscriptSegment, Highlight, ActionItem, AudioSource } from '@vinxa/shared';
+
+const SPEAKER_COLOR_VARS = [
+  'var(--speaker-1)',
+  'var(--speaker-2)',
+  'var(--speaker-3)',
+  'var(--speaker-4)',
+];
+
+function getSpeakerColor(source: AudioSource, speaker: string): string {
+  if (source === 'mic' || speaker === 'You') {
+    return 'var(--speaker-you)';
+  }
+  const match = speaker.match(/(\d+)/);
+  if (match) {
+    const idx = Math.max(0, parseInt(match[1], 10) - 1) % SPEAKER_COLOR_VARS.length;
+    return SPEAKER_COLOR_VARS[idx];
+  }
+  let hash = 0;
+  for (let i = 0; i < speaker.length; i++) {
+    hash = (hash * 31 + speaker.charCodeAt(i)) | 0;
+  }
+  return SPEAKER_COLOR_VARS[Math.abs(hash) % SPEAKER_COLOR_VARS.length];
+}
+
+function formatDuration(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(totalSec / 60).toString().padStart(2, '0');
+  const s = (totalSec % 60).toString().padStart(2, '0');
+  return `${m}:${s}`;
+}
+
+function formatTimestamp(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(totalSec / 60).toString().padStart(2, '0');
+  const s = (totalSec % 60).toString().padStart(2, '0');
+  return `${m}:${s}`;
+}
 
 export default function MeetingDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -30,22 +60,28 @@ export default function MeetingDetailPage({ params }: { params: Promise<{ id: st
 
   const [meeting, setMeeting] = useState<Meeting | null>(null);
   const [segments, setSegments] = useState<TranscriptSegment[]>([]);
-  const [highlights, setHighlights] = useState<Highlight[]>([]);
+  const [, setHighlights] = useState<Highlight[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  // Local checklist state for action items
+  const [checkedItems, setCheckedItems] = useState<Record<number, boolean>>({});
 
   // Share link modal state
   const [shareToken, setShareToken] = useState<string | null>(null);
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [shareError, setShareError] = useState<string | null>(null);
 
   // Delete confirmation dialog
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  // Summary generation retry state
+  // Summary generation retry & elapsed state
   const [isRetrying, setIsRetrying] = useState(false);
   const [retryError, setRetryError] = useState<string | null>(null);
+  const [processingElapsedSec, setProcessingElapsedSec] = useState(0);
 
   const fetchMeetingData = async () => {
     try {
@@ -73,6 +109,32 @@ export default function MeetingDetailPage({ params }: { params: Promise<{ id: st
     return () => clearInterval(interval);
   }, [id]);
 
+  const isProcessingState =
+    meeting?.status === 'processing' || meeting?.status === 'recording' || isRetrying;
+
+  useEffect(() => {
+    if (!isProcessingState) {
+      setProcessingElapsedSec(0);
+      return;
+    }
+    const timer = setInterval(() => {
+      setProcessingElapsedSec((prev) => prev + 1);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isProcessingState]);
+
+  useEffect(() => {
+    if (!isShareModalOpen && !isDeleteModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsShareModalOpen(false);
+        setIsDeleteModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isShareModalOpen, isDeleteModalOpen]);
+
   const handleRetrySummary = async () => {
     setIsRetrying(true);
     setRetryError(null);
@@ -99,31 +161,34 @@ export default function MeetingDetailPage({ params }: { params: Promise<{ id: st
   };
 
   const handleGenerateShareLink = async () => {
+    setShareError(null);
     try {
       const res = await fetchWithAuth(`${API_BASE}/api/meetings/${id}/share`, {
         method: 'POST',
       });
+      if (!res.ok) throw new Error('Failed to generate share link');
       const data = await res.json();
       setShareToken(data.token);
       setIsShareModalOpen(true);
     } catch {
-      alert('Failed to generate share link');
+      setShareError('Could not generate share link.');
     }
   };
 
   const handleRevokeShareLink = async () => {
     if (!shareToken) return;
+    setShareError(null);
     try {
-      await fetchWithAuth(`${API_BASE}/api/meetings/${id}/revoke-share`, {
+      const res = await fetchWithAuth(`${API_BASE}/api/meetings/${id}/revoke-share`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token: shareToken }),
       });
+      if (!res.ok) throw new Error('Failed to revoke share link');
       setShareToken(null);
       setIsShareModalOpen(false);
-      alert('Share link has been revoked. The public URL will now return 404.');
     } catch {
-      alert('Failed to revoke share link');
+      setShareError('Could not revoke share link.');
     }
   };
 
@@ -137,6 +202,7 @@ export default function MeetingDetailPage({ params }: { params: Promise<{ id: st
 
   const handleDeleteMeeting = async () => {
     setIsDeleting(true);
+    setDeleteError(null);
     try {
       const res = await fetchWithAuth(`${API_BASE}/api/meetings/${id}`, {
         method: 'DELETE',
@@ -144,10 +210,10 @@ export default function MeetingDetailPage({ params }: { params: Promise<{ id: st
       if (res.ok) {
         router.push('/meetings');
       } else {
-        alert('Could not delete meeting');
+        setDeleteError('Could not delete meeting.');
       }
     } catch {
-      alert('Error during delete');
+      setDeleteError('Error deleting meeting.');
     } finally {
       setIsDeleting(false);
     }
@@ -170,161 +236,199 @@ export default function MeetingDetailPage({ params }: { params: Promise<{ id: st
     window.print();
   };
 
-  const formatTimestamp = (ms: number) => {
-    const totalSec = Math.floor(ms / 1000);
-    const m = Math.floor(totalSec / 60).toString().padStart(2, '0');
-    const s = (totalSec % 60).toString().padStart(2, '0');
-    return `${m}:${s}`;
+  const toggleActionItem = (index: number) => {
+    setCheckedItems((prev) => ({ ...prev, [index]: !prev[index] }));
   };
+
+  const turns = useMemo(() => groupSegmentsIntoTurns(segments), [segments]);
 
   if (isLoading) {
     return (
-      <div className="space-y-4 max-w-4xl mx-auto py-8">
-        <div className="h-10 w-2/3 bg-slate-200 dark:bg-slate-800 rounded animate-pulse" />
-        <div className="h-44 bg-slate-200 dark:bg-slate-800 rounded-2xl animate-pulse" />
+      <div className="space-y-6 py-2" aria-busy="true" aria-label="Loading meeting notes">
+        <div className="h-4 w-28 bg-surface rounded-[4px]" />
+        <div className="space-y-2 pb-5 border-b border-line">
+          <div className="h-3.5 w-40 bg-surface rounded-[4px]" />
+          <div className="h-8 w-3/4 bg-surface rounded-[4px]" />
+        </div>
+        <div className="space-y-3">
+          <div className="h-4 w-24 bg-surface rounded-[4px]" />
+          <div className="h-24 w-full max-w-measure bg-surface rounded-[6px] border border-line" />
+        </div>
       </div>
     );
   }
 
   if (error || !meeting) {
     return (
-      <div className="max-w-md mx-auto py-12 text-center">
-        <AlertTriangle className="w-10 h-10 text-red-500 mx-auto mb-3" />
-        <h2 className="text-lg font-bold">Could not load meeting</h2>
-        <p className="text-sm text-slate-500 mt-1">{error || 'Meeting not found'}</p>
-        <Link href="/meetings" className="inline-block mt-4 text-sm font-semibold text-indigo-600 hover:underline">
-          ← Back to Meetings
+      <div className="max-w-measure py-12 space-y-3">
+        <div className="flex items-center gap-2 text-danger">
+          <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <h1 className="font-serif text-xl font-medium text-ink">Could not load meeting</h1>
+        </div>
+        <p className="text-sm text-muted">{error || 'Meeting not found.'}</p>
+        <Link
+          href="/meetings"
+          className="inline-flex items-center gap-1.5 text-sm font-medium text-accent hover:underline"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+          Back to meetings
         </Link>
       </div>
     );
   }
 
+  const isMockSummary = Boolean(meeting.is_mock || meeting.summary?.includes('[MOCK SUMMARY]'));
+
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
-      {/* Navigation & Actions Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 no-print">
+    <div className="space-y-8 pb-8">
+      {/* Top Bar: Back + Export / Share / Delete grouped at top right */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print">
         <Link
           href="/meetings"
-          className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-600 dark:text-slate-400 hover:text-indigo-600 transition-colors"
+          className="inline-flex items-center gap-1.5 text-sm text-muted hover:text-ink transition-colors duration-fast self-start"
         >
-          <ArrowLeft className="w-4 h-4" /> All Meetings
+          <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+          Meetings
         </Link>
 
         <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
-            onClick={handleRetrySummary}
-            disabled={isRetrying}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900 transition-colors shadow-sm disabled:opacity-50"
-            title="Generate or regenerate summary from saved transcripts"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            {isRetrying ? 'Generating Summary...' : (meeting.summary ? 'Regenerate Summary' : 'Generate Summary')}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleGenerateShareLink}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors shadow-sm"
-          >
-            <Share2 className="w-3.5 h-3.5" /> Share Link
-          </button>
-
-          <button
-            type="button"
             onClick={handleExportMarkdown}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors shadow-sm"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[6px] border border-line bg-bg text-ink hover:bg-surface transition-colors duration-fast"
           >
-            <Download className="w-3.5 h-3.5" /> Export Markdown
+            <Download className="w-3.5 h-3.5 text-muted" aria-hidden="true" />
+            Export
           </button>
 
           <button
             type="button"
             onClick={handlePrintPdf}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors shadow-sm"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[6px] border border-line bg-bg text-ink hover:bg-surface transition-colors duration-fast"
           >
-            <Printer className="w-3.5 h-3.5" /> Print / PDF
+            <Printer className="w-3.5 h-3.5 text-muted" aria-hidden="true" />
+            Print
           </button>
 
           <button
             type="button"
-            onClick={() => setIsDeleteModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 hover:bg-red-100 transition-colors"
+            onClick={handleGenerateShareLink}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[6px] border border-line bg-bg text-ink hover:bg-surface transition-colors duration-fast"
           >
-            <Trash2 className="w-3.5 h-3.5" /> Delete
+            <Share2 className="w-3.5 h-3.5 text-muted" aria-hidden="true" />
+            Share
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setDeleteError(null);
+              setIsDeleteModalOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-[6px] border border-danger/30 bg-danger-subtle text-danger hover:bg-danger hover:text-danger-fg transition-colors duration-fast"
+          >
+            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+            Delete
           </button>
         </div>
       </div>
 
-      {/* Share Link Modal */}
+      {shareError && (
+        <div
+          role="alert"
+          className="px-3.5 py-2.5 rounded-[6px] bg-danger-subtle border border-danger/30 text-sm text-danger flex items-center gap-2 no-print"
+        >
+          <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>{shareError}</span>
+        </div>
+      )}
+
+      {/* Share Link Dialog */}
       {isShareModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm no-print">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 max-w-lg w-full shadow-2xl space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="font-bold text-lg flex items-center gap-2">
-                <LinkIcon className="w-5 h-5 text-indigo-600" /> Share Read-Only Link
-              </h3>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-ink/40 no-print">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="share-dialog-title"
+            className="bg-elevated border border-line rounded-[6px] p-5 sm:p-6 max-w-md w-full shadow-dialog space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="share-dialog-title" className="font-serif text-lg font-medium text-ink">
+                  Share read-only note
+                </h2>
+                <p className="text-xs text-muted mt-0.5">
+                  Anyone with this link can read and print the note without editing or deleting.
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setIsShareModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600"
+                aria-label="Close share dialog"
+                className="text-muted hover:text-ink p-1 rounded-[4px] transition-colors duration-fast"
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
-
-            <p className="text-xs text-slate-500">
-              Anyone with this unguessable link can view notes without edit or delete privileges.
-            </p>
 
             <div className="flex items-center gap-2">
               <input
                 type="text"
                 readOnly
+                aria-label="Share URL"
                 value={`${typeof window !== 'undefined' ? window.location.origin : ''}/n/${shareToken}`}
-                className="flex-1 px-3 py-2 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 select-all"
+                className="flex-1 min-w-0 px-3 py-2 text-xs font-mono rounded-[6px] border border-line bg-surface text-ink select-all focus:border-accent focus:outline-none"
               />
               <button
                 type="button"
                 onClick={handleCopyLink}
-                className="px-3 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg shadow-sm"
+                className="px-3.5 py-2 text-xs font-medium bg-accent hover:bg-accent-hover text-accent-fg rounded-[6px] transition-colors duration-fast shrink-0"
               >
-                {copied ? 'Copied!' : 'Copy'}
+                {copied ? 'Copied' : 'Copy'}
               </button>
             </div>
 
-            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex justify-between items-center text-xs">
-              <span className="text-slate-400">Need to disable access?</span>
+            {shareError && <p className="text-xs text-danger">{shareError}</p>}
+
+            <div className="pt-3 border-t border-line flex justify-between items-center text-xs">
+              <span className="text-muted">Disable public access</span>
               <button
                 type="button"
                 onClick={handleRevokeShareLink}
-                className="text-red-500 hover:underline font-medium"
+                className="text-danger hover:underline font-medium"
               >
-                Revoke Share Link
+                Revoke link
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Delete Confirmation Modal */}
+      {/* Delete Confirmation Dialog */}
       {isDeleteModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm no-print">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 max-w-md w-full shadow-2xl space-y-4">
-            <div className="w-10 h-10 rounded-xl bg-red-100 dark:bg-red-950 flex items-center justify-center text-red-600">
-              <Trash2 className="w-5 h-5" />
-            </div>
-            <div>
-              <h3 className="font-bold text-lg">Permanently Delete Meeting?</h3>
-              <p className="text-xs text-slate-500 mt-1">
-                This hard-deletes the meeting, all audio transcript segments, highlights, share links, and clears the FTS5 search index. This action cannot be undone.
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-ink/40 no-print">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-dialog-title"
+            className="bg-elevated border border-line rounded-[6px] p-5 sm:p-6 max-w-md w-full shadow-dialog space-y-4"
+          >
+            <div className="space-y-1.5">
+              <h2 id="delete-dialog-title" className="font-serif text-lg font-medium text-ink">
+                Delete meeting?
+              </h2>
+              <p className="text-xs text-muted leading-relaxed">
+                This permanently removes the meeting, transcript segments, highlights, share links, and search index entry. This cannot be undone.
               </p>
             </div>
-            <div className="flex items-center justify-end gap-3 pt-2">
+
+            {deleteError && <p className="text-xs text-danger">{deleteError}</p>}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => setIsDeleteModalOpen(false)}
-                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg"
+                className="px-3.5 py-1.5 text-sm text-muted hover:text-ink hover:bg-surface rounded-[6px] transition-colors duration-fast"
               >
                 Cancel
               </button>
@@ -332,20 +436,19 @@ export default function MeetingDetailPage({ params }: { params: Promise<{ id: st
                 type="button"
                 onClick={handleDeleteMeeting}
                 disabled={isDeleting}
-                className="px-4 py-2 text-xs font-semibold bg-red-600 hover:bg-red-700 text-white rounded-lg shadow"
+                className="px-3.5 py-1.5 text-sm font-medium bg-danger hover:bg-danger-hover text-danger-fg rounded-[6px] transition-colors duration-fast disabled:opacity-50"
               >
-                {isDeleting ? 'Deleting...' : 'Yes, Permanently Delete'}
+                {isDeleting ? 'Deleting...' : 'Delete permanently'}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Meeting Header */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm">
-        <div className="flex flex-wrap items-center gap-4 text-xs text-slate-400 mb-2">
-          <span className="flex items-center gap-1">
-            <Calendar className="w-3.5 h-3.5" />
+      {/* Document Header */}
+      <header className="pb-5 border-b border-line space-y-2">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono text-muted">
+          <span>
             {new Date(meeting.created_at).toLocaleDateString(undefined, {
               weekday: 'short',
               month: 'short',
@@ -353,41 +456,47 @@ export default function MeetingDetailPage({ params }: { params: Promise<{ id: st
               year: 'numeric',
             })}
           </span>
-          <span className="flex items-center gap-1 font-mono">
-            <Clock className="w-3.5 h-3.5" />
-            Duration: {Math.round(meeting.duration_ms / 1000)}s
-          </span>
+          <span aria-hidden="true">·</span>
+          <span className="tabular-nums">{formatDuration(meeting.duration_ms)}</span>
         </div>
-
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+        <h1 className="font-serif text-2xl sm:text-[30px] leading-snug text-ink">
           {meeting.title}
         </h1>
-      </div>
+      </header>
 
-      {/* Still Saving / Processing State Banner */}
-      {(meeting.status === 'processing' || meeting.status === 'recording' || isRetrying) && (
-        <div className="p-6 text-center bg-indigo-50/60 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900/60 rounded-2xl shadow-sm space-y-3">
-          <div className="inline-block animate-spin rounded-full h-7 w-7 border-3 border-indigo-600 border-t-transparent" />
-          <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-            {isRetrying ? 'Generating summary from transcripts...' : 'Still saving & generating summary...'}
-          </h3>
-          <p className="text-xs text-slate-600 dark:text-slate-400 max-w-md mx-auto">
-            {isRetrying
-              ? 'Contacting LLM provider with automatic retry and fallback. If the primary model is busy, fallback will be engaged automatically.'
-              : 'Finalizing live audio transcripts, persisting all segments to SQLite, and generating meeting intelligence.'}
+      {/* Processing / Summary Taking Longer Banner */}
+      {isProcessingState && (
+        <div
+          role="status"
+          className="px-4 py-3.5 rounded-[6px] border border-line bg-surface space-y-1 max-w-measure no-print"
+        >
+          <p className="text-sm font-medium text-ink">
+            {processingElapsedSec >= 8
+              ? 'Summary is taking longer than usual'
+              : isRetrying
+                ? 'Generating summary...'
+                : 'Saving transcript and generating notes...'}
+          </p>
+          <p className="text-xs text-muted leading-relaxed">
+            {processingElapsedSec >= 8
+              ? 'Your transcript is saved below. The summary will appear here as soon as it finishes.'
+              : 'Finalizing transcript segments and extracting decisions and action items.'}
           </p>
         </div>
       )}
 
       {/* Error / Retry Banner */}
       {(meeting.status === 'error' || retryError) && (
-        <div className="p-6 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-2xl shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+        <div
+          role="alert"
+          className="p-4 rounded-[6px] bg-danger-subtle border border-danger/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-4 h-4 text-danger shrink-0 mt-0.5" aria-hidden="true" />
             <div>
-              <h3 className="text-sm font-bold text-red-900 dark:text-red-200">Summary Generation Encountered an Issue</h3>
-              <p className="text-xs text-red-700 dark:text-red-300 mt-0.5">
-                {retryError || 'The LLM summary could not be completed. All transcript segments were safely preserved.'}
+              <p className="text-sm font-medium text-danger">Summary failed</p>
+              <p className="text-xs text-danger/90 mt-0.5">
+                {retryError || 'Transcript segments are saved. Retry to generate the summary.'}
               </p>
             </div>
           </div>
@@ -395,129 +504,144 @@ export default function MeetingDetailPage({ params }: { params: Promise<{ id: st
             type="button"
             onClick={handleRetrySummary}
             disabled={isRetrying}
-            className="px-4 py-2 text-xs font-semibold bg-red-600 hover:bg-red-700 text-white rounded-lg shadow-sm shrink-0 transition-colors disabled:opacity-50"
+            className="px-3.5 py-1.5 text-xs font-medium bg-danger hover:bg-danger-hover text-danger-fg rounded-[6px] shrink-0 transition-colors duration-fast disabled:opacity-50"
           >
-            {isRetrying ? 'Retrying LLM...' : 'Retry Summary Generation'}
+            {isRetrying ? 'Retrying...' : 'Retry summary'}
           </button>
         </div>
       )}
 
-      {/* Executive Summary Card */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
-        <div className="flex items-center justify-between flex-wrap gap-2">
+      {/* 1. Summary */}
+      <section className="space-y-3 max-w-measure">
+        <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <Sparkles className="w-5 h-5 text-indigo-600" />
-            <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">Executive Summary</h2>
-          </div>
-          <div className="flex items-center gap-2">
-            {(meeting.is_mock || meeting.summary?.includes('[MOCK SUMMARY]')) && (
-              <span className="px-2 py-0.5 rounded text-[11px] font-bold uppercase tracking-wider bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
-                ⚠️ MOCK SUMMARY
+            <h2 className="font-serif text-lg font-medium text-ink">Summary</h2>
+            {isMockSummary && (
+              <span className="px-1.5 py-0.5 rounded-[4px] text-[11px] font-mono uppercase tracking-wider bg-warning-subtle text-warning border border-warning-border">
+                Mock
               </span>
             )}
-            {meeting.status !== 'recording' && meeting.status !== 'processing' && (
-              <button
-                type="button"
-                onClick={handleRetrySummary}
-                disabled={isRetrying}
-                className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline font-semibold"
-              >
-                {isRetrying ? 'Generating...' : (meeting.summary ? 'Regenerate' : 'Generate')}
-              </button>
-            )}
           </div>
+          {meeting.status !== 'recording' && meeting.status !== 'processing' && (
+            <button
+              type="button"
+              onClick={handleRetrySummary}
+              disabled={isRetrying}
+              className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline disabled:opacity-50 no-print"
+            >
+              <RefreshCw className="w-3 h-3" aria-hidden="true" />
+              {isRetrying ? 'Generating...' : meeting.summary ? 'Regenerate' : 'Generate'}
+            </button>
+          )}
         </div>
-        <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">
-          {meeting.summary || (meeting.status === 'processing' ? 'Generating summary...' : 'No summary generated.')}
+
+        <p className="text-[15px] leading-[1.65] text-ink whitespace-pre-line">
+          {meeting.summary ||
+            (meeting.status === 'processing'
+              ? 'Generating summary...'
+              : 'No summary generated.')}
         </p>
-      </div>
+      </section>
 
-      {/* Key Decisions & Action Items */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {/* Decisions */}
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
-          <div className="flex items-center gap-2">
-            <CheckCircle className="w-5 h-5 text-emerald-600" />
-            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">Key Decisions</h2>
-          </div>
-          {meeting.decisions && meeting.decisions.length > 0 ? (
-            <ul className="space-y-2 text-sm text-slate-700 dark:text-slate-300">
-              {meeting.decisions.map((dec, i) => (
-                <li key={i} className="flex items-start gap-2">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0 mt-2" />
-                  <span>{dec}</span>
+      {/* 2. Decisions */}
+      <section className="pt-6 border-t border-line space-y-3 max-w-measure">
+        <h2 className="font-serif text-lg font-medium text-ink">Decisions</h2>
+        {meeting.decisions && meeting.decisions.length > 0 ? (
+          <ul className="space-y-2 text-[15px] leading-[1.6] text-ink">
+            {meeting.decisions.map((dec, i) => (
+              <li key={i} className="flex items-start gap-2.5">
+                <span
+                  className="w-1.5 h-1.5 rounded-full bg-accent shrink-0 mt-[9px]"
+                  aria-hidden="true"
+                />
+                <span>{dec}</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm text-muted">No decisions recorded.</p>
+        )}
+      </section>
+
+      {/* 3. Action Items (Checklist with owner and due date) */}
+      <section className="pt-6 border-t border-line space-y-3 max-w-measure">
+        <h2 className="font-serif text-lg font-medium text-ink">Action items</h2>
+        {meeting.action_items && meeting.action_items.length > 0 ? (
+          <ul className="divide-y divide-line border border-line rounded-[6px]">
+            {meeting.action_items.map((item: ActionItem, i: number) => {
+              const isChecked = Boolean(checkedItems[i]);
+              const dueText = item.due || item.dueDate;
+              return (
+                <li key={i} className="px-3.5 py-2.5">
+                  <label className="flex items-start gap-3 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={() => toggleActionItem(i)}
+                      className="mt-1 h-4 w-4 rounded-[4px] border-line accent-[var(--accent)] shrink-0"
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <span
+                        className={`block text-sm leading-snug ${
+                          isChecked ? 'line-through text-muted' : 'text-ink'
+                        }`}
+                      >
+                        {item.task}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted">
+                        <span>{item.owner || 'Unassigned'}</span>
+                        {dueText && (
+                          <span className="font-mono tabular-nums">Due {dueText}</span>
+                        )}
+                      </div>
+                    </div>
+                  </label>
                 </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-xs text-slate-400 italic">No specific decisions logged.</p>
-          )}
-        </div>
+              );
+            })}
+          </ul>
+        ) : (
+          <p className="text-sm text-muted">No action items recorded.</p>
+        )}
+      </section>
 
-        {/* Action Items */}
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
-          <div className="flex items-center gap-2">
-            <ListChecks className="w-5 h-5 text-indigo-600" />
-            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">Action Items & Owners</h2>
-          </div>
-          {meeting.action_items && meeting.action_items.length > 0 ? (
-            <div className="space-y-3">
-              {meeting.action_items.map((item: ActionItem, i: number) => (
-                <div key={i} className="p-3 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40 text-xs">
-                  <div className="font-medium text-slate-900 dark:text-slate-100">{item.task}</div>
-                  <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 mt-1.5">
-                    <span>Owner: <strong className="text-indigo-600 dark:text-indigo-400">{item.owner || 'Unassigned'}</strong></span>
-                    {(item.due || item.dueDate) && <span>Due: <strong>{item.due || item.dueDate}</strong></span>}
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="text-xs text-slate-400 italic">No action items detected.</p>
-          )}
-        </div>
-      </div>
-
-      {/* Full Transcript */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">Full Spoken Transcript</h2>
-          <span className="text-xs text-slate-500 dark:text-slate-400">
-            {groupSegmentsIntoTurns(segments).length} turns
+      {/* 4. Transcript */}
+      <section className="pt-6 border-t border-line space-y-4">
+        <div className="flex items-baseline justify-between gap-2 max-w-measure">
+          <h2 className="font-serif text-lg font-medium text-ink">Transcript</h2>
+          <span className="text-xs font-mono text-muted tabular-nums">
+            {turns.length} {turns.length === 1 ? 'turn' : 'turns'}
           </span>
         </div>
 
-        <div className="space-y-3 text-sm">
-          {groupSegmentsIntoTurns(segments).map((seg) => (
-            <div
-              key={seg.id}
-              className={`p-3.5 rounded-xl border ${
-                seg.source === 'mic'
-                  ? 'bg-indigo-50/40 dark:bg-indigo-950/20 border-indigo-100 dark:border-indigo-900/30'
-                  : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800'
-              }`}
-            >
-              <div className="flex items-center justify-between mb-1 text-xs">
-                <span className="font-semibold flex items-center gap-1.5">
-                  {seg.source === 'mic' ? (
-                    <span className="text-indigo-600 dark:text-indigo-400 flex items-center gap-1">
-                      <Mic className="w-3 h-3" /> You
-                    </span>
-                  ) : (
-                    <span className="text-sky-600 dark:text-sky-400 flex items-center gap-1">
-                      <Volume2 className="w-3 h-3" /> {seg.speaker}
-                    </span>
-                  )}
-                </span>
-                <span className="text-slate-400 font-mono text-[11px]">
+        {turns.length === 0 ? (
+          <p className="text-sm text-muted">No transcript segments recorded.</p>
+        ) : (
+          <div className="space-y-4">
+            {turns.map((seg) => (
+              <div
+                key={seg.id}
+                className="grid grid-cols-[44px_minmax(0,1fr)] sm:grid-cols-[52px_minmax(0,1fr)] gap-3 sm:gap-5 items-baseline"
+              >
+                <span className="font-mono text-xs tabular-nums text-muted text-right select-none">
                   {formatTimestamp(seg.startMs)}
                 </span>
+                <div className="min-w-0 max-w-measure">
+                  <div
+                    className="text-xs font-medium tracking-wide mb-0.5"
+                    style={{ color: getSpeakerColor(seg.source, seg.speaker) }}
+                  >
+                    {seg.source === 'mic' ? 'You' : seg.speaker}
+                  </div>
+                  <p className="text-[15px] leading-[1.6] text-ink break-words">
+                    {seg.text}
+                  </p>
+                </div>
               </div>
-              <p className="text-slate-800 dark:text-slate-200 leading-relaxed">{seg.text}</p>
-            </div>
-          ))}
-        </div>
-      </div>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 }
