@@ -1,39 +1,75 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
-import { 
-  Search, 
-  Calendar, 
-  Clock, 
-  FileText, 
-  Trash2, 
-  Lock, 
-  ArrowRight,
-  Sparkles,
-  AlertCircle
+import {
+  Search,
+  Mic,
+  Lock,
+  AlertCircle,
+  X,
 } from 'lucide-react';
 import { API_BASE, fetchWithAuth, getPasscode, setPasscode } from '@/lib/api';
 import type { Meeting } from '@vinxa/shared';
 
+function formatDuration(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(totalSec / 60).toString().padStart(2, '0');
+  const s = (totalSec % 60).toString().padStart(2, '0');
+  return `${m}:${s}`;
+}
+
+function getDateGroupLabel(timestamp: string | number): string {
+  const date = new Date(timestamp);
+  const now = new Date();
+
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfTarget = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const diffDays = Math.round((startOfToday - startOfTarget) / (1000 * 60 * 60 * 24));
+
+  if (diffDays === 0) return 'Today';
+  if (diffDays === 1) return 'Yesterday';
+
+  return date.toLocaleDateString(undefined, {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: date.getFullYear() !== now.getFullYear() ? 'numeric' : undefined,
+  });
+}
+
+function formatTimeOfDay(timestamp: string | number): string {
+  return new Date(timestamp).toLocaleTimeString(undefined, {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 export default function MeetingsListPage() {
   const [meetings, setMeetings] = useState<Meeting[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [activeQuery, setActiveQuery] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  
+
   // Passcode gate state
-  const [passcode, setPasscodeState] = useState(getPasscode() || '');
+  const [passcode, setPasscodeState] = useState('');
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+
+  useEffect(() => {
+    const saved = getPasscode();
+    if (saved) setPasscodeState(saved);
+  }, []);
 
   const loadMeetings = async (query = '') => {
     setIsLoading(true);
     setError(null);
+    setActiveQuery(query.trim());
     try {
       const endpoint = query.trim()
         ? `${API_BASE}/api/meetings?q=${encodeURIComponent(query.trim())}`
         : `${API_BASE}/api/meetings`;
-      
+
       const res = await fetchWithAuth(endpoint);
       if (res.status === 401) {
         setIsAuthModalOpen(true);
@@ -45,7 +81,7 @@ export default function MeetingsListPage() {
       setMeetings(data);
     } catch (err: unknown) {
       console.error(err);
-      setError('Could not connect to the Vinxa server. Please ensure the backend is running on port 3001.');
+      setError('Could not connect to the Vinxa server. Ensure the backend is running on port 3001.');
     } finally {
       setIsLoading(false);
     }
@@ -60,176 +96,250 @@ export default function MeetingsListPage() {
     loadMeetings(searchQuery);
   };
 
+  const handleClearSearch = () => {
+    setSearchQuery('');
+    loadMeetings('');
+  };
+
   const handleSavePasscode = () => {
-    setPasscode(passcode);
+    if (!passcode.trim()) return;
+    setPasscode(passcode.trim());
     setIsAuthModalOpen(false);
     loadMeetings(searchQuery);
   };
 
-  const formatDuration = (ms: number) => {
-    const sec = Math.floor(ms / 1000);
-    const m = Math.floor(sec / 60);
-    const s = sec % 60;
-    return `${m}m ${s}s`;
-  };
+  const groupedMeetings = useMemo(() => {
+    const groups: Array<{ label: string; items: Meeting[] }> = [];
+    for (const m of meetings) {
+      const label = getDateGroupLabel(m.created_at);
+      const existing = groups[groups.length - 1];
+      if (existing && existing.label === label) {
+        existing.items.push(m);
+      } else {
+        groups.push({ label, items: [m] });
+      }
+    }
+    return groups;
+  }, [meetings]);
 
   return (
-    <div className="space-y-6">
-      {/* Passcode Modal */}
+    <div className="space-y-6 pb-8">
+      {/* Passcode Dialog */}
       {isAuthModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 max-w-md w-full shadow-2xl">
-            <div className="flex items-center gap-3 mb-4">
-              <div className="w-10 h-10 rounded-xl bg-indigo-100 dark:bg-indigo-950 flex items-center justify-center text-indigo-600">
-                <Lock className="w-5 h-5" />
-              </div>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-ink/40">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="meetings-passcode-title"
+            className="bg-elevated border border-line rounded-[6px] p-5 sm:p-6 max-w-sm w-full shadow-dialog space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <Lock className="w-4 h-4 text-muted shrink-0 mt-1" aria-hidden="true" />
               <div>
-                <h3 className="font-bold text-lg">Protected Workspace</h3>
-                <p className="text-xs text-slate-500">Enter your access passcode to view meetings</p>
+                <h2 id="meetings-passcode-title" className="font-serif text-lg font-medium text-ink">
+                  Workspace passcode
+                </h2>
+                <p className="text-xs text-muted mt-0.5">
+                  Enter your passcode to view saved meetings.
+                </p>
               </div>
             </div>
-            <input
-              type="password"
-              value={passcode}
-              onChange={(e) => setPasscodeState(e.target.value)}
-              placeholder="Enter workspace passcode"
-              className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 focus:ring-2 focus:ring-indigo-500 focus:outline-none mb-4"
-            />
+            <div>
+              <label htmlFor="meetings-passcode-input" className="sr-only">
+                Workspace passcode
+              </label>
+              <input
+                id="meetings-passcode-input"
+                type="password"
+                value={passcode}
+                onChange={(e) => setPasscodeState(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleSavePasscode();
+                }}
+                placeholder="Enter passcode"
+                className="w-full px-3 py-2 text-sm rounded-[6px] border border-line bg-bg text-ink placeholder:text-muted focus:border-accent focus:outline-none"
+              />
+            </div>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={handleSavePasscode}
-                className="px-4 py-2 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-sm"
+                className="px-4 py-1.5 text-sm font-medium bg-accent hover:bg-accent-hover text-accent-fg rounded-[6px] transition-colors duration-fast"
               >
-                Unlock Workspace
+                Continue
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      {/* Header + Primary Action */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-line">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">Meeting Notes & Intelligence</h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400">
-            Search transcripts, summaries, and action items with SQLite FTS5.
+          <h1 className="font-serif text-2xl sm:text-[28px] leading-snug text-ink">
+            Meetings
+          </h1>
+          <p className="text-xs text-muted mt-0.5">
+            Search titles, summaries, and spoken transcripts.
           </p>
         </div>
 
         <Link
           href="/"
-          className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold rounded-xl shadow-sm transition-all"
+          className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-accent hover:bg-accent-hover text-accent-fg text-sm font-medium rounded-[6px] transition-colors duration-fast self-start sm:self-auto"
         >
-          <Sparkles className="w-4 h-4" /> Start New Meeting
+          <Mic className="w-4 h-4" aria-hidden="true" />
+          Start recording
         </Link>
       </div>
 
       {/* Search Bar */}
-      <form onSubmit={handleSearchSubmit} className="relative">
-        <Search className="w-5 h-5 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-        <input
-          type="text"
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Search by keywords across meeting titles, AI summaries, or spoken transcripts..."
-          className="w-full pl-11 pr-24 py-3 text-sm rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-        />
+      <form onSubmit={handleSearchSubmit} className="flex items-center gap-2">
+        <div className="relative flex-1 min-w-0">
+          <Search
+            className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted pointer-events-none"
+            aria-hidden="true"
+          />
+          <label htmlFor="meetings-search" className="sr-only">
+            Search meetings
+          </label>
+          <input
+            id="meetings-search"
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search meetings..."
+            className="w-full pl-9 pr-8 py-2 text-sm rounded-[6px] border border-line bg-bg text-ink placeholder:text-muted focus:border-accent focus:outline-none transition-colors duration-fast"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={handleClearSearch}
+              aria-label="Clear search"
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-ink p-1 rounded-[4px]"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
         <button
           type="submit"
-          className="absolute right-2 top-1/2 -translate-y-1/2 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-semibold rounded-lg transition-colors"
+          className="px-3.5 py-2 text-sm font-medium rounded-[6px] border border-line bg-bg text-ink hover:bg-surface transition-colors duration-fast shrink-0"
         >
           Search
         </button>
       </form>
 
-      {/* Error state */}
+      {/* Error State */}
       {error && (
-        <div className="p-4 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 flex items-start gap-3 text-sm text-red-800 dark:text-red-200">
-          <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
-          <div>{error}</div>
+        <div
+          role="alert"
+          className="px-3.5 py-2.5 rounded-[6px] bg-danger-subtle border border-danger/30 flex items-start gap-2.5 text-sm text-danger"
+        >
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+          <span>{error}</span>
         </div>
       )}
 
-      {/* Loading Skeleton */}
+      {/* Loading State */}
       {isLoading && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {[1, 2, 3, 4].map((i) => (
-            <div key={i} className="h-44 rounded-2xl bg-slate-200/60 dark:bg-slate-800/60 animate-pulse" />
-          ))}
-        </div>
-      )}
-
-      {/* Empty State */}
-      {!isLoading && meetings.length === 0 && (
-        <div className="p-12 text-center bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm space-y-3">
-          <FileText className="w-10 h-10 text-slate-400 mx-auto" />
-          <h3 className="text-base font-semibold">No meeting notes found</h3>
-          <p className="text-xs text-slate-500 max-w-sm mx-auto">
-            {searchQuery
-              ? `No matches found for "${searchQuery}". Try a different keyword.`
-              : 'You haven’t recorded any meetings yet. Start your first session or run the demo seed script.'}
-          </p>
-          <div className="pt-2">
-            <Link
-              href="/"
-              className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 font-semibold text-xs rounded-lg hover:bg-indigo-100 transition-colors"
-            >
-              Start Recording Now →
-            </Link>
+        <div className="space-y-4" aria-busy="true" aria-label="Loading meetings">
+          <div className="h-3.5 w-16 bg-surface rounded-[4px]" />
+          <div className="border border-line rounded-[6px] divide-y divide-line">
+            {[1, 2, 3, 4].map((i) => (
+              <div key={i} className="px-4 py-3 flex items-center justify-between gap-4">
+                <div className="space-y-1.5 flex-1">
+                  <div className="h-4 w-48 bg-surface rounded-[4px]" />
+                  <div className="h-3 w-72 max-w-full bg-surface rounded-[4px]" />
+                </div>
+                <div className="h-3.5 w-12 bg-surface rounded-[4px]" />
+              </div>
+            ))}
           </div>
         </div>
       )}
 
-      {/* Meetings Grid */}
+      {/* Empty State */}
+      {!isLoading && !error && meetings.length === 0 && (
+        <div className="py-12 px-4 border border-line rounded-[6px] bg-surface text-center space-y-3">
+          <p className="text-sm font-medium text-ink">
+            {activeQuery ? 'No matching meetings' : 'No meetings yet'}
+          </p>
+          <p className="text-xs text-muted max-w-sm mx-auto leading-relaxed">
+            {activeQuery
+              ? `No notes matched "${activeQuery}". Try another keyword or clear the search.`
+              : 'Record a meeting to generate a live transcript, summary, and action items.'}
+          </p>
+          <div className="pt-1">
+            {activeQuery ? (
+              <button
+                type="button"
+                onClick={handleClearSearch}
+                className="inline-flex items-center px-3.5 py-1.5 rounded-[6px] border border-line bg-bg text-xs font-medium text-ink hover:border-accent transition-colors duration-fast"
+              >
+                Clear search
+              </button>
+            ) : (
+              <Link
+                href="/"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[6px] bg-accent hover:bg-accent-hover text-accent-fg text-xs font-medium transition-colors duration-fast"
+              >
+                <Mic className="w-3.5 h-3.5" aria-hidden="true" />
+                Start recording
+              </Link>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Dense List Grouped by Date */}
       {!isLoading && meetings.length > 0 && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {meetings.map((meeting) => (
-            <Link
-              key={meeting.id}
-              href={`/meetings/${meeting.id}`}
-              className="group p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-indigo-400 dark:hover:border-indigo-600 rounded-2xl shadow-sm hover:shadow-md transition-all flex flex-col justify-between"
-            >
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full uppercase tracking-wider ${
-                    meeting.status === 'done'
-                      ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-900'
-                      : 'bg-amber-50 dark:bg-amber-950 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-900'
-                  }`}>
-                    {meeting.status}
-                  </span>
-                  <div className="flex items-center gap-3 text-xs text-slate-400 font-mono">
-                    <span className="flex items-center gap-1">
-                      <Clock className="w-3.5 h-3.5" />
-                      {formatDuration(meeting.duration_ms)}
-                    </span>
-                  </div>
-                </div>
+        <div className="space-y-6">
+          {groupedMeetings.map((group) => (
+            <section key={group.label} className="space-y-2">
+              <h2 className="text-xs font-medium uppercase tracking-wider text-muted">
+                {group.label}
+              </h2>
+              <div className="border border-line rounded-[6px] divide-y divide-line bg-bg">
+                {group.items.map((meeting) => (
+                  <Link
+                    key={meeting.id}
+                    href={`/meetings/${meeting.id}`}
+                    className="group flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-4 px-4 py-3 hover:bg-surface transition-colors duration-fast"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-sm font-medium text-ink group-hover:text-accent truncate transition-colors duration-fast">
+                          {meeting.title}
+                        </span>
+                        {meeting.status !== 'done' && (
+                          <span
+                            className={`text-[11px] font-mono px-1.5 py-0.2 rounded-[4px] border shrink-0 ${
+                              meeting.status === 'error'
+                                ? 'bg-danger-subtle text-danger border-danger/30'
+                                : 'bg-warning-subtle text-warning border-warning-border'
+                            }`}
+                          >
+                            {meeting.status}
+                          </span>
+                        )}
+                      </div>
+                      {meeting.summary && (
+                        <p className="text-xs text-muted line-clamp-1">
+                          {meeting.summary}
+                        </p>
+                      )}
+                    </div>
 
-                <h3 className="font-semibold text-base text-slate-900 dark:text-slate-100 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors line-clamp-1">
-                  {meeting.title}
-                </h3>
-
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-2 line-clamp-3 leading-relaxed">
-                  {meeting.summary || 'Summary processing or not generated.'}
-                </p>
+                    <div className="flex items-center gap-3 text-xs font-mono tabular-nums text-muted shrink-0">
+                      <span>{formatTimeOfDay(meeting.created_at)}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{formatDuration(meeting.duration_ms)}</span>
+                    </div>
+                  </Link>
+                ))}
               </div>
-
-              <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between text-xs text-slate-400">
-                <span className="flex items-center gap-1">
-                  <Calendar className="w-3.5 h-3.5" />
-                  {new Date(meeting.created_at).toLocaleDateString(undefined, {
-                    month: 'short',
-                    day: 'numeric',
-                    year: 'numeric',
-                  })}
-                </span>
-                <span className="text-indigo-600 dark:text-indigo-400 font-medium flex items-center gap-1 group-hover:translate-x-0.5 transition-transform">
-                  View Notes <ArrowRight className="w-3 h-3" />
-                </span>
-              </div>
-            </Link>
+            </section>
           ))}
         </div>
       )}
